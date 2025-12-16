@@ -1,275 +1,382 @@
 (() => {
-    // aqui guardamos todo el estado de la aplicacion cliente servidor y el cache
-    const state = {
-        client: {},
-        server: {},
-        cache: [],
-        activeId: null
+    const appState = {
+        userSide: {},
+        remoteSide: {},
+        storedItems: [],
+        selectedId: null
     };
 
-    // shortcut para acceder a elementos del DOM por id mas facil y rapido
-    const $ = id => document.getElementById(id);
+    const $ = selector => document.getElementById(selector);
 
-    function log(elId, text) {
-        const el = $(elId);
-        if (!el) return;
-        const d = document.createElement('div');
-        d.textContent = text;
-        d.className = 'log-line';
-        el.appendChild(d);
-        el.scrollTop = el.scrollHeight;
+    function safeGet(selector, fallback = '') {
+        const elem = $(selector);
+        return elem ? elem.value : fallback;
     }
 
-    function registroAccion(targetId, text) {
-        const el = $(targetId);
-        if (!el) return;
-        const b = document.createElement('div');
-        b.className = 'action-bubble ' + (targetId === 'clienteAcciones' ? 'client' : 'server');
-        b.textContent = text;
-        el.appendChild(b);
-        el.scrollTop = el.scrollHeight;
+    function writeLog(area, content) {
+        const elem = $(area);
+        if (!elem) return;
+        const line = document.createElement('div');
+        line.textContent = content;
+        line.className = 'log-line';
+        elem.appendChild(line);
+        elem.scrollTop = elem.scrollHeight;
     }
 
-    function prettySet(elId, obj) {
-        const el = $(elId);
-        if (!el) return;
-        el.textContent = JSON.stringify(obj, null, 2);
+    function addActivity(target, text) {
+        const elem = $(target);
+        if (!elem) return;
+        const bubble = document.createElement('div');
+        bubble.className = 'action-bubble ' + (target === 'clienteAcciones' ? 'client' : 'server');
+        bubble.textContent = text;
+        elem.appendChild(bubble);
+        elem.scrollTop = elem.scrollHeight;
     }
 
-    function toPathArray(path) {
-        if (!path) return [];
-        return Array.isArray(path) ? path : String(path).split('.');
+    function displayObject(area, data) {
+        const elem = $(area);
+        if (!elem) return;
+        elem.textContent = JSON.stringify(data, null, 2);
     }
 
-    function getAt(obj, path) {
-        const keys = toPathArray(path);
-        return keys.reduce((acc, k) => (acc && typeof acc === 'object' ? acc[k] : undefined), obj);
+    function parsePath(input) {
+        if (!input) return [];
+        return Array.isArray(input) ? input : String(input).split('.');
     }
 
-    function setAt(obj, path, value) {
-        const keys = toPathArray(path);
-        if (!keys.length) return;
-        let cur = obj;
-        for (let i = 0; i < keys.length - 1; i++) {
-            const k = keys[i];
-            if (typeof cur[k] !== 'object' || cur[k] === null) cur[k] = {};
-            cur = cur[k];
+    function readValue(obj, path) {
+        const steps = parsePath(path);
+        return steps.reduce((acc, k) => (acc && typeof acc === 'object' ? acc[k] : undefined), obj);
+    }
+
+    function writeValue(obj, path, value) {
+        const steps = parsePath(path);
+        if (!steps.length) return;
+        let current = obj;
+        for (let i = 0; i < steps.length - 1; i++) {
+            const k = steps[i];
+            if (typeof current[k] !== 'object' || current[k] === null) current[k] = {};
+            current = current[k];
         }
-        cur[keys[keys.length - 1]] = value;
+        current[steps[steps.length - 1]] = value;
     }
 
-    function renameAt(obj, path, newKey) {
-        const keys = toPathArray(path);
-        if (!keys.length) return obj;
-        const last = keys.pop();
-        const parent = keys.length ? getAt(obj, keys) : obj;
+    function modifyKey(obj, path, newName) {
+        const steps = parsePath(path);
+        if (!steps.length) return obj;
+        const last = steps.pop();
+        const parent = steps.length ? readValue(obj, steps) : obj;
         if (!parent || typeof parent !== 'object') return obj;
-        const entries = Object.entries(parent);
-        const newParent = {};
-        for (const [k, v] of entries) {
-            if (k === last) newParent[newKey] = v;
-            else newParent[k] = v;
+        const items = Object.entries(parent);
+        const updated = {};
+        for (const [k, v] of items) {
+            if (k === last) updated[newName] = v;
+            else updated[k] = v;
         }
-        if (!keys.length) return newParent; 
-        const clone = JSON.parse(JSON.stringify(obj));
-        let cur = clone;
-        for (let i = 0; i < keys.length - 1; i++) cur = cur[keys[i]];
-        cur[keys[keys.length - 1]] = newParent;
-        return clone;
+        if (!steps.length) return updated;
+        const copy = JSON.parse(JSON.stringify(obj));
+        let current = copy;
+        for (let i = 0; i < steps.length - 1; i++) current = current[steps[i]];
+        current[steps[steps.length - 1]] = updated;
+        return copy;
     }
 
-    function applyRenameToCache(path, newKey) {
-        state.cache = state.cache.map(it => renameAt(it, path, newKey));
+    function updateStoredKeys(path, newName) {
+        appState.storedItems = appState.storedItems.map(item => modifyKey(item, path, newName));
     }
 
-    function actualizarSelectorClaves(obj) {
-        const keySel = $('keySelector');
-        const nested = $('nestedSelectors');
-        if (!keySel) return;
-        keySel.innerHTML = '';
-        if (nested) nested.innerHTML = '';
-        Object.keys(obj || {}).forEach(k => {
-            const o = document.createElement('option'); o.value = k; o.textContent = k; keySel.appendChild(o);
+    function refreshKeyList(data) {
+        const keySelect = $('keySelector');
+        const nestedArea = $('nestedSelectors');
+        if (!keySelect) return;
+        keySelect.innerHTML = '';
+        if (nestedArea) nestedArea.innerHTML = '';
+        
+        const defaultOption = document.createElement('option');
+        defaultOption.value = '';
+        defaultOption.textContent = '-- Selecciona campo --';
+        keySelect.appendChild(defaultOption);
+        
+        Object.keys(data || {}).forEach(key => {
+            const option = document.createElement('option');
+            option.value = key;
+            option.textContent = key;
+            keySelect.appendChild(option);
         });
-        if (keySel.options.length) {
-            keySel.selectedIndex = 0;
-            const first = keySel.value;
-            const val = obj ? obj[first] : undefined;
-            if (val && typeof val === 'object' && !Array.isArray(val)) buildNestedSelectorsFor([first], obj);
-        }
     }
 
-    // construye selectores anidados para acceder a propiedades profundas de los objetos
-    function buildNestedSelectorsFor(pathRoot, baseObj) {
+    function createNestedSelectors(initialPath, source) {
         const container = $('nestedSelectors');
         if (!container) return;
         container.innerHTML = '';
-        const root = pathRoot && pathRoot[0];
+        const root = initialPath && initialPath[0];
         if (!root) return;
-        let curPath = [root];
-        let val = getAt(baseObj, curPath);
-        // sigue creando selectores mientras encuentre objetos anidados
-        while (val && typeof val === 'object' && !Array.isArray(val)) {
-            const s = document.createElement('select'); s.className = 'select nested';
-            for (const k of Object.keys(val)) { const o = document.createElement('option'); o.value = k; o.textContent = k; s.appendChild(o); }
+        let currentPath = [root];
+        let currentValue = readValue(source, currentPath);
+        while (currentValue && typeof currentValue === 'object' && !Array.isArray(currentValue)) {
+            const select = document.createElement('select');
+            select.className = 'select nested';
+            
+            const defaultOption = document.createElement('option');
+            defaultOption.value = '';
+            defaultOption.textContent = '-- Selecciona --';
+            select.appendChild(defaultOption);
+            
+            for (const key of Object.keys(currentValue)) {
+                const option = document.createElement('option');
+                option.value = key;
+                option.textContent = key;
+                select.appendChild(option);
+            }
+            
             const level = container.querySelectorAll('select').length;
-            const wanted = pathRoot[level + 1];
-            if (wanted && Array.from(s.options).some(o => o.value === wanted)) s.value = wanted;
-            s.onchange = (ev) => {
-                const children = Array.from(container.querySelectorAll('select'));
-                const idx = children.indexOf(ev.target);
-                const keys = [ $('keySelector') ? $('keySelector').value : '' ];
-                for (let i = 0; i <= idx; i++) keys.push(children[i].value);
-                const dir = $('direccion') ? $('direccion').value : 'cliente-servidor';
-                const base = dir === 'cliente-servidor' ? state.client : state.server;
-                buildNestedSelectorsFor(keys, base);
+            const expected = initialPath[level + 1];
+            if (expected && Array.from(select.options).some(o => o.value === expected)) {
+                select.value = expected;
+            } else if (select.options.length > 1) {
+                select.selectedIndex = 1;
+            }
+            
+            select.onchange = (ev) => {
+                const allSelects = Array.from(container.querySelectorAll('select'));
+                const index = allSelects.indexOf(ev.target);
+                const pathParts = [];
+                const mainSelect = $('keySelector');
+                if (mainSelect && mainSelect.value) pathParts.push(mainSelect.value);
+                
+                for (let i = 0; i <= index; i++) {
+                    if (allSelects[i].value) pathParts.push(allSelects[i].value);
+                }
+                
+                const direction = safeGet('direccion', 'cliente-servidor');
+                const base = direction === 'cliente-servidor' ? appState.userSide : appState.remoteSide;
+                createNestedSelectors(pathParts, base);
             };
-            container.appendChild(s);
-            curPath.push(s.value);
-            val = getAt(baseObj, curPath);
+            container.appendChild(select);
+            if (select.value) {
+                currentPath.push(select.value);
+                currentValue = readValue(source, currentPath);
+            } else {
+                break;
+            }
         }
 
         try {
-            // actualiza el valor del input cuando cambias la seleccion
-            const finalPath = getSelectedPath();
-            const dir = $('direccion') ? $('direccion').value : 'cliente-servidor';
-            const base = dir === 'cliente-servidor' ? state.client : state.server;
-            const v = getAt(base, finalPath);
-            const nv = $('newValue'); if (nv) nv.value = v === undefined ? '' : (typeof v === 'string' ? v : JSON.stringify(v));
-        } catch (e) {  }
+            const finalPath = getCurrentPath();
+            const direction = safeGet('direccion', 'cliente-servidor');
+            const base = direction === 'cliente-servidor' ? appState.userSide : appState.remoteSide;
+            const value = readValue(base, finalPath);
+            const input = $('newValue');
+            if (input) {
+                if (value === undefined || value === null) {
+                    input.value = '';
+                } else if (typeof value === 'string') {
+                    input.value = value;
+                } else {
+                    input.value = JSON.stringify(value);
+                }
+            }
+        } catch (e) {
+            console.warn('Error actualizando entrada:', e);
+        }
     }
 
-    // obtiene la ruta actual basada en la seleccion del usuario en los selectores
-    function getSelectedPath() {
-        const keyEl = $('keySelector');
+    function getCurrentPath() {
+        const mainSelect = $('keySelector');
         const container = $('nestedSelectors');
         const path = [];
-        if (!keyEl) return path;
-        const key = keyEl.value;
-        if (!key) return path;
-        path.push(key);
+        if (!mainSelect || !mainSelect.value) return path;
+        path.push(mainSelect.value);
         if (!container) return path;
-        const children = Array.from(container.querySelectorAll('select'));
-        for (const s of children) path.push(s.value);
+        const selects = Array.from(container.querySelectorAll('select'));
+        for (const select of selects) {
+            if (select.value) path.push(select.value);
+        }
         return path;
     }
 
-    // descarga datos desde la api publica de jsonplaceholder y los carga en el estado
-    async function obtenerDatos() {
-        limpiarConsola();
+    function clearLogs() {
+        const clientLog = $('clienteLog');
+        const serverLog = $('servidorLog');
+        const clientActions = $('clienteAcciones');
+        const serverActions = $('servidorAcciones');
+        
+        if (clientLog) clientLog.innerHTML = '';
+        if (serverLog) serverLog.innerHTML = '';
+        if (clientActions) clientActions.innerHTML = '';
+        if (serverActions) serverActions.innerHTML = '';
+    }
+
+    async function fetchData() {
+        clearLogs();
+        
         const url = 'https://jsonplaceholder.typicode.com/users';
         try {
-            const r = await fetch(url);
-            if (!r.ok) throw new Error('HTTP ' + r.status);
-            const datos = await r.json();
-            // guarda los datos en el cache y carga el primero en el cliente
-            state.cache = datos.map(d => JSON.parse(JSON.stringify(d)));
-            state.client = datos[0] ? JSON.parse(JSON.stringify(datos[0])) : {};
-            state.server = {};
-            const idSel = $('idSelector');
-            if (idSel) {
-                idSel.innerHTML = '';
-                datos.forEach(item => { const o = document.createElement('option'); o.value = item.id; o.textContent = `ID: ${item.id}`; idSel.appendChild(o); });
-                // cuando cambias el id carga ese usuario en el cliente
-                idSel.onchange = () => {
-                    const id = parseInt(idSel.value, 10);
-                    const found = state.cache.find(it => it.id === id);
-                    if (found) { state.client = JSON.parse(JSON.stringify(found)); actualizarSelectorClaves(state.client); prettySet('estadoCliente', state.client); }
+            const response = await fetch(url);
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            const result = await response.json();
+            
+            appState.storedItems = result.map(item => JSON.parse(JSON.stringify(item)));
+            appState.userSide = result[0] ? JSON.parse(JSON.stringify(result[0])) : {};
+            appState.remoteSide = {};
+            
+            const idSelect = $('idSelector');
+            if (idSelect) {
+                idSelect.innerHTML = '';
+                
+                const defaultOption = document.createElement('option');
+                defaultOption.value = '';
+                defaultOption.textContent = '-- Selecciona usuario --';
+                idSelect.appendChild(defaultOption);
+                
+                result.forEach(user => {
+                    const option = document.createElement('option');
+                    option.value = user.id;
+                    option.textContent = `ID ${user.id}: ${user.name || 'Usuario'}`;
+                    idSelect.appendChild(option);
+                });
+                
+                idSelect.disabled = false;
+                
+                idSelect.onchange = () => {
+                    const id = parseInt(idSelect.value, 10);
+                    if (!id) return;
+                    
+                    const found = appState.storedItems.find(it => it.id === id);
+                    if (found) {
+                        appState.userSide = JSON.parse(JSON.stringify(found));
+                        refreshKeyList(appState.userSide);
+                        displayObject('estadoCliente', appState.userSide);
+                        
+                        const keySelect = $('keySelector');
+                        if (keySelect && keySelect.value) {
+                            createNestedSelectors([keySelect.value], appState.userSide);
+                        }
+                    }
                 };
             }
-            actualizarSelectorClaves(state.client);
-            prettySet('estadoCliente', state.client);
-            prettySet('estadoServidor', state.server);
-            log('clienteLog', `Cliente: ${datos.length} usuarios cargados`);
-            log('servidorLog', `Servidor: listo`);
+            
+            refreshKeyList(appState.userSide);
+            displayObject('estadoCliente', appState.userSide);
+            displayObject('estadoServidor', appState.remoteSide);
+            writeLog('clienteLog', `Cliente: ${result.length} usuarios cargados`);
+            writeLog('servidorLog', `Servidor: listo`);
+            
         } catch (err) {
-            log('clienteLog', 'Error al obtener datos: ' + err.message);
+            writeLog('clienteLog', 'Error al obtener datos: ' + err.message);
+            console.error('Error en fetchData:', err);
+            
+            appState.userSide = { error: 'No se pudieron cargar datos' };
+            refreshKeyList(appState.userSide);
+            displayObject('estadoCliente', appState.userSide);
         }
     }
 
-    // copia los datos del cliente al servidor
-    function enviarDatos() {
+    function sendData() {
         try {
-            state.server = JSON.parse(JSON.stringify(state.client));
-            prettySet('estadoServidor', state.server);
-            registroAccion('clienteAcciones', 'Cliente aplica JSON.stringify() y envía datos');
-            registroAccion('servidorAcciones', 'Servidor aplica JSON.parse() y recibe datos');
-        } catch (e) { alert('Error al enviar datos: ' + e.message); }
+            appState.remoteSide = JSON.parse(JSON.stringify(appState.userSide));
+            displayObject('estadoServidor', appState.remoteSide);
+            addActivity('clienteAcciones', 'Cliente aplica JSON.stringify() y envía datos');
+            addActivity('servidorAcciones', 'Servidor aplica JSON.parse() y recibe datos');
+        } catch (e) {
+            alert('Error al enviar datos: ' + e.message);
+            console.error('Error en sendData:', e);
+        }
     }
 
-    // edita valores o nombres de claves en el objeto seleccionado
-    function editarJSON() {
-        const editType = $('editType') ? $('editType').value : 'value';
-        const direccion = $('direccion') ? $('direccion').value : 'cliente-servidor';
-        const newValueInput = $('newValue') ? $('newValue').value : '';
+    function modifyData() {
+        const editMode = safeGet('editType', 'value');
+        const direction = safeGet('direccion', 'cliente-servidor');
+        const newValue = safeGet('newValue', '');
+        
         try {
-            const path = getSelectedPath();
-            if (!path.length) { alert("Selecciona una clave en 'Campo' para editar"); return; }
+            const path = getCurrentPath();
+            if (!path.length) {
+                alert("Selecciona una clave en 'Campo' para editar");
+                return;
+            }
+            
             const lastKey = path[path.length - 1];
-            const targetClient = direccion === 'cliente-servidor';
-            if (editType === 'value') {
-                // intenta parsear como json si no lo es usa el string directamente
+            const isClient = direction === 'cliente-servidor';
+            
+            if (editMode === 'value') {
                 let parsed;
-                try { parsed = JSON.parse(newValueInput); } catch { parsed = newValueInput; }
-                if (targetClient) setAt(state.client, path, parsed);
-                else setAt(state.server, path, parsed);
-            } else { 
-                // cambia el nombre de la clave
-                const newKey = (newValueInput || '').trim();
-                if (!newKey) { alert('Debes ingresar el nuevo nombre de la clave'); return; }
-                if (targetClient) {
-                    state.client = renameAt(state.client, path, newKey);
-                    applyRenameToCache(path, newKey);
-                    actualizarSelectorClaves(state.client);
+                try {
+                    parsed = JSON.parse(newValue);
+                } catch {
+                    parsed = newValue;
+                }
+                
+                if (isClient) {
+                    writeValue(appState.userSide, path, parsed);
                 } else {
-                    state.server = renameAt(state.server, path, newKey);
-                    applyRenameToCache(path, newKey);
-                    actualizarSelectorClaves(state.server);
+                    writeValue(appState.remoteSide, path, parsed);
+                }
+            } else {
+                const newKey = (newValue || '').trim();
+                if (!newKey) {
+                    alert('Debes ingresar el nuevo nombre de la clave');
+                    return;
+                }
+                
+                if (isClient) {
+                    appState.userSide = modifyKey(appState.userSide, path, newKey);
+                    updateStoredKeys(path, newKey);
+                    refreshKeyList(appState.userSide);
+                } else {
+                    appState.remoteSide = modifyKey(appState.remoteSide, path, newKey);
+                    updateStoredKeys(path, newKey);
+                    refreshKeyList(appState.remoteSide);
                 }
             }
-            if (targetClient) {
-                prettySet('estadoCliente', state.client);
-                registroAccion('clienteAcciones', `Se editó ${editType === 'value' ? 'valor' : 'clave'} en Cliente`);
+            
+            if (isClient) {
+                displayObject('estadoCliente', appState.userSide);
+                addActivity('clienteAcciones', `Se editó ${editMode === 'value' ? 'valor' : 'clave'} en Cliente`);
             } else {
-                // cuando editas el servidor envia los cambios de vuelta al cliente
-                prettySet('estadoServidor', state.server);
-                registroAccion('servidorAcciones', `Se editó ${editType === 'value' ? 'valor' : 'clave'} en Servidor`);
-                registroAccion('servidorAcciones', 'Servidor aplica JSON.stringify() y envía datos');
-                state.client = JSON.parse(JSON.stringify(state.server));
-                prettySet('estadoCliente', state.client);
-                registroAccion('clienteAcciones', 'Cliente aplica JSON.parse() y recibe datos');
+                displayObject('estadoServidor', appState.remoteSide);
+                addActivity('servidorAcciones', `Se editó ${editMode === 'value' ? 'valor' : 'clave'} en Servidor`);
+                addActivity('servidorAcciones', 'Servidor aplica JSON.stringify() y envía datos');
+                appState.userSide = JSON.parse(JSON.stringify(appState.remoteSide));
+                displayObject('estadoCliente', appState.userSide);
+                addActivity('clienteAcciones', 'Cliente aplica JSON.parse() y recibe datos');
             }
-            if ($('newValue')) $('newValue').value = '';
-        } catch (err) { alert('Error al editar JSON: ' + err.message); }
+            
+            const input = $('newValue');
+            if (input) input.value = '';
+            
+        } catch (err) {
+            alert('Error al editar JSON: ' + err.message);
+            console.error('Error en modifyData:', err);
+        }
     }
 
-    // expone las funciones al scope global para que puedas usarlas desde html
-    window.enviarDatos = enviarDatos;
-    window.editarJSON = editarJSON;
-    window.obtenerDatos = obtenerDatos;
-
-    // limpia el area de output
-    function limpiarConsola() { const o = $('output'); if (o) o.textContent = ''; }
-
-    // cuando el dom carga configura los event listeners iniciales
     document.addEventListener('DOMContentLoaded', () => {
-        const keySel = $('keySelector');
-        // cuando cambias la clave actualiza los selectores anidados
-        if (keySel) keySel.onchange = () => {
-            const dir = $('direccion') ? $('direccion').value : 'cliente-servidor';
-            const base = dir === 'cliente-servidor' ? state.client : state.server;
-            buildNestedSelectorsFor([keySel.value], base);
-        };
-        const dirEl = $('direccion');
-        // cuando cambias entre cliente y servidor actualiza las claves disponibles
-        if (dirEl) dirEl.onchange = () => {
-            const d = dirEl.value;
-            if (d === 'cliente-servidor') actualizarSelectorClaves(state.client);
-            else actualizarSelectorClaves(state.server);
-        };
-        const idSel = $('idSelector');
-        if (idSel) idSel.disabled = false;
-        // carga los datos iniciales
-        obtenerDatos();
+        const keySelect = $('keySelector');
+        if (keySelect) {
+            keySelect.onchange = () => {
+                const direction = safeGet('direccion', 'cliente-servidor');
+                const base = direction === 'cliente-servidor' ? appState.userSide : appState.remoteSide;
+                createNestedSelectors([keySelect.value], base);
+            };
+        }
+        
+        const directionSelect = $('direccion');
+        if (directionSelect) {
+            directionSelect.onchange = () => {
+                const d = directionSelect.value;
+                if (d === 'cliente-servidor') {
+                    refreshKeyList(appState.userSide);
+                } else {
+                    refreshKeyList(appState.remoteSide);
+                }
+            };
+        }
+        
+        fetchData();
     });
+
+    window.enviarDatos = sendData;
+    window.editarJSON = modifyData;
+    window.obtenerDatos = fetchData;
 })();
